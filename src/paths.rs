@@ -1,6 +1,6 @@
 //! Where things live: the target root, sysfs, and the rule search path.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Rule directories, highest priority first (like systemd's .d directories):
 /// the admin's /etc beats runtime /run beats Omarchy's /usr/lib.
@@ -64,6 +64,16 @@ impl Paths {
                 PathBuf::from(s)
             }
             _ => PathBuf::from(p),
+        }
+    }
+
+    /// A udev database entry of the running host, e.g. "+dmi:id". With a fake
+    /// --sysfs DIR it is DIR/../run/udev/data/<id>, so fixtures can provide it.
+    pub fn udev_db(&self, id: &str) -> PathBuf {
+        if self.sysfs == Path::new("/sys") {
+            PathBuf::from(format!("/run/udev/data/{id}"))
+        } else {
+            self.sysfs.join("../run/udev/data").join(id)
         }
     }
 

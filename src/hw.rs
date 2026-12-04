@@ -433,7 +433,8 @@ impl Hardware {
     }
 
     /// The chassis as systemd-hostnamed names it: CHASSIS= in the target's
-    /// /etc/machine-info, else vm, then DMI, ACPI and devicetree. Containers
+    /// /etc/machine-info, udev's ID_CHASSIS (hwdb), else vm, then DMI, ACPI
+    /// and devicetree. Containers
     /// are not detected; only machine-info can say "container".
     pub fn chassis(&self) -> Option<&'static str> {
         *self.chassis.get_or_init(|| {
@@ -447,7 +448,16 @@ impl Hardware {
                         .and_then(|v| valid(v.trim().trim_matches(['"', '\''])))
                 });
             let num = |p: &str| read_trimmed(&self.sys(p))?.parse::<u32>().ok();
+            // systemd's hwdb fixes known liars via ID_CHASSIS on the DMI device.
+            let hwdb = fs::read_to_string(self.paths.udev_db("+dmi:id"))
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.strip_prefix("E:ID_CHASSIS="))
+                        .and_then(|v| valid(v.trim()))
+                });
             machine_info
+                .or(hwdb)
                 .or_else(|| self.virtual_machine().then_some("vm"))
                 .or_else(|| self.chassis_type().and_then(chassis_by_dmi))
                 .or_else(|| num("/sys/firmware/acpi/pm_profile").and_then(chassis_by_acpi))

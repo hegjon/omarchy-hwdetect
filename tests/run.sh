@@ -263,6 +263,14 @@ new_sys ch-dt; new_root ch-dt
 mkdir -p "$SYS/firmware/devicetree/base"
 printf 'handset\0' >"$SYS/firmware/devicetree/base/chassis-type"
 chassis_is ch-dt is-handset "$(ch)"
+# hwdb ID_CHASSIS in the udev db beats DMI (Pixelbook: type 3, convertible)
+new_sys ch-hwdb; new_root ch-hwdb
+dmi chassis_type 3
+mkdir -p "$SYS/../run/udev/data"
+printf 'I:1\nE:ID_VENDOR=Google\nE:ID_CHASSIS=convertible\n' >"$SYS/../run/udev/data/+dmi:id"
+out=$(ch)
+chassis_is ch-hwdb is-convertible "$out"
+reject ch-hwdb-type "$out" type-
 new_sys ch-none; new_root ch-none
 out=$(ch)
 reject ch-none "$out" "is-"

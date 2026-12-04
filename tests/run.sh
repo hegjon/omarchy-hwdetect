@@ -76,6 +76,19 @@ out=$(hw --dry-run)
 reject desktop "$out" thermald
 reject desktop "$out" intel-lpmd
 
+# Laptop chassis without a battery still gets them
+dmi chassis_type 10
+out=$(hw --dry-run)
+expect no-battery "$out" "thermald intel-lpmd"
+
+# A VM with a (passed-through) battery does not
+rm -f "$SYS/class/dmi/id/chassis_type"
+battery BAT0 Battery 1
+dmi sys_vendor "innotek GmbH"
+out=$(hw --dry-run)
+reject vm-battery "$out" thermald
+reject vm-battery "$out" intel-lpmd
+
 # --- Intel GMA: legacy driver only
 new_sys gma; new_root gma
 pci 8086 2a42 030000

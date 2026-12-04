@@ -82,7 +82,9 @@ all must hold. Globs use `*`, `?` and `[...]`.
 then udev's `ID_CHASSIS` from systemd's hwdb, then a VM is `vm`, then the DMI enclosure type, the ACPI PM profile and the
 devicetree `chassis-type` decide. A number such as `10` or `0x0A` matches
 `/sys/class/dmi/id/chassis_type` as-is (see `dmidecode -t chassis`), for when
-the names are too coarse; it ignores the overrides and the VM check. Unknown
+the names are too coarse; it ignores the overrides and the VM check. Not every laptop has a
+battery and not every one reports its chassis right, so the Intel power rules
+take either, in `when`. Unknown
 names and numbers outside 1-127 are errors.
 
 `when` is for what the keys cannot say: negation, `hw.exists`, `hw.installed`

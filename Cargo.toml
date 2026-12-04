@@ -1,0 +1,17 @@
+[package]
+name = "omarchy-hwdetect"
+version = "0.2.0"
+edition = "2024"
+description = "Detect hardware and install the packages, services and files it needs"
+license = "MIT"
+publish = false
+
+[dependencies]
+# System liblua 5.5, linked dynamically (pkg-config).
+mlua = { version = "0.12.3", features = ["lua55"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

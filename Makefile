@@ -1,26 +1,25 @@
 PREFIX ?= /usr
-CC ?= cc
-CFLAGS ?= -O2 -pipe
-CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Wno-format-truncation -Werror=implicit-function-declaration
-LDFLAGS ?= -Wl,-O1,--as-needed,-z,relro,-z,now
+CARGO ?= cargo
+CARGOFLAGS ?= --locked
 
-BIN = omarchy-hwdetect
+BIN = target/release/omarchy-hwdetect
 
 all: $(BIN)
 
-$(BIN): src/omarchy-hwdetect.c
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $<
+$(BIN): Cargo.toml Cargo.lock $(wildcard src/*.rs)
+	$(CARGO) build --release $(CARGOFLAGS)
 
 check: $(BIN)
+	$(CARGO) test --release $(CARGOFLAGS)
 	./tests/run.sh
 
 install: $(BIN)
-	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
-	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/omarchy/hwdetect/rules.d rules.d/*.rules
+	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/omarchy-hwdetect
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/lib/omarchy/hwdetect.d rules.d/*.hw.lua
 	install -Dm644 systemd/omarchy-hwdetect.service $(DESTDIR)$(PREFIX)/lib/systemd/system/omarchy-hwdetect.service
 	install -Dm644 udev/90-omarchy-hwdetect.rules $(DESTDIR)$(PREFIX)/lib/udev/rules.d/90-omarchy-hwdetect.rules
 
 clean:
-	rm -f $(BIN)
+	$(CARGO) clean
 
 .PHONY: all check install clean

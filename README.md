@@ -133,3 +133,18 @@ The N1x, GB10 and Apple platform setup scripts stay as they are.
 `make check` runs the unit tests, then fixture tests against a fake sysfs and
 pacman database with stub `pacman`/`systemctl`. The C implementation this
 replaced is tagged `c-reference`.
+
+## Development
+
+```
+bin/build     # cargo build --release
+bin/test      # everything CI runs: fmt, clippy, unit tests, fixture tests
+bin/release   # test, bump Cargo.toml, tag v*, push, create the GitHub release
+```
+
+`tests/run.sh` runs the binary against fake sysfs trees and a fake target root,
+with stub `pacman` and `systemctl`, so it needs no root and touches nothing.
+
+The package recipe lives in
+[omarchy-pkgs](https://github.com/omacom/omarchy-pkgs), whose sync-upstream
+job picks up each GitHub release and updates the version and checksum.

@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    # Arch, because the build links the system liblua 5.5.
+    container: archlinux:base-devel
+    steps:
+      - run: pacman -Syu --noconfirm --needed rust lua git
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ./bin/test

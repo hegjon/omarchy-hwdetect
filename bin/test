@@ -1,0 +1,21 @@
+#!/usr/bin/env sh
+# Everything CI runs, in one command. If it passes locally it passes on the
+# runner, and the workflow is just a call to this.
+set -eu
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+
+for tool in cargo bash; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "$tool is required to run the omarchy-hwdetect tests." >&2
+    exit 1
+  fi
+done
+
+cd "$ROOT"
+
+cargo fmt --check
+cargo clippy --release --all-targets -- -D warnings
+cargo test --release
+"$ROOT/bin/build"
+./tests/run.sh

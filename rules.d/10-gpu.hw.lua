@@ -79,6 +79,7 @@ rule "vulkan-asahi" {
 rule "vulkan-freedreno" {
   description = "Qualcomm Snapdragon (Adreno)",
   arch = "aarch64",
-  when = function(hw) return hw.compatible("qcom,*") and not hw.compatible("apple,*") end,
+  compatible = "qcom,*",
+  when = function(hw) return not hw.compatible("apple,*") end,
   packages = { "vulkan-freedreno" },
 }

@@ -4,25 +4,19 @@
 -- ThinkPads with DYTC lap mode manage thermals in firmware.
 rule "thermald" {
   description = "Intel laptop, Sandy Bridge or newer",
-  when = function(hw)
-    return hw.cpu.vendor == "intel" and (hw.cpu.model or 0) >= 42
-      and hw.battery()
-      and not hw.exists("/sys/devices/platform/thinkpad_acpi/dytc_lapmode")
-  end,
+  cpu = "intel",
+  cpu_model = "42-255",
+  battery = true,
+  when = function(hw) return not hw.exists("/sys/devices/platform/thinkpad_acpi/dytc_lapmode") end,
   packages = { "thermald" },
   services = { "thermald.service" },
 }
 
-local lpmd_models = {}
-for _, m in ipairs { 151, 154, 170, 172, 181, 183, 186, 189, 191, 197, 204, 213 } do
-  lpmd_models[m] = true
-end
-
 rule "intel-lpmd" {
   description = "Intel laptop with Low Power Mode Daemon support",
-  when = function(hw)
-    return hw.cpu.vendor == "intel" and lpmd_models[hw.cpu.model] == true and hw.battery()
-  end,
+  cpu = "intel",
+  cpu_model = { 151, 154, 170, 172, 181, 183, 186, 189, 191, 197, 204, 213 },
+  battery = true,
   packages = { "intel-lpmd" },
   services = { "intel_lpmd.service" },
 }
@@ -30,7 +24,9 @@ rule "intel-lpmd" {
 -- Meteor Lake gets Omarchy's tuned config (shipped by omarchy-settings).
 rule "intel-lpmd-mtl" {
   description = "Meteor Lake, Omarchy lpmd config",
-  when = function(hw) return hw.matched("intel-lpmd") and hw.cpu.model == 170 end,
+  cpu = "intel",
+  cpu_model = 170,
+  when = function(hw) return hw.matched("intel-lpmd") end,
   files = {
     {
       path = "/etc/systemd/system/intel_lpmd.service.d/10-omarchy-mtl.conf",

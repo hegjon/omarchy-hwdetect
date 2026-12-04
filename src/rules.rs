@@ -114,6 +114,17 @@ pub struct Rule {
     pub arch: Vec<String>,
     pub pci: Vec<String>,
     pub modalias: Vec<String>,
+    /// DMI sys_vendor globs.
+    pub vendor: Vec<String>,
+    /// DMI product_name or product_family globs.
+    pub product: Vec<String>,
+    /// CPU vendor globs ("intel", "amd").
+    pub cpu: Vec<String>,
+    /// Inclusive CPU model ranges.
+    pub cpu_model: Vec<(u32, u32)>,
+    pub battery: Option<bool>,
+    /// Devicetree compatible globs.
+    pub compatible: Vec<String>,
     pub when: Option<Function>,
     pub packages: Vec<String>,
     pub services: Vec<String>,
@@ -189,6 +200,35 @@ fn strings(lua: &Lua, key: &str, v: Value) -> mlua::Result<Vec<String>> {
                 other.type_name()
             ),
         )),
+    }
+}
+
+/// A model number, "lo-hi" range, or a list of them.
+fn models(lua: &Lua, v: Value) -> mlua::Result<Vec<(u32, u32)>> {
+    let one = |v: Value| -> mlua::Result<(u32, u32)> {
+        let bad = |what: String| err_at(lua, format!("bad 'cpu_model' entry {what}"));
+        match v {
+            Value::Integer(n) => u32::try_from(n)
+                .map(|n| (n, n))
+                .map_err(|_| bad(n.to_string())),
+            Value::String(s) => {
+                let s = s.to_str()?.to_string();
+                let num = |t: &str| t.trim().parse::<u32>().map_err(|_| bad(format!("'{s}'")));
+                let (lo, hi) = match s.split_once('-') {
+                    Some((lo, hi)) => (num(lo)?, num(hi)?),
+                    None => (num(&s)?, num(&s)?),
+                };
+                if lo > hi {
+                    return Err(bad(format!("'{s}'")));
+                }
+                Ok((lo, hi))
+            }
+            other => Err(bad(format!("of type {}", other.type_name()))),
+        }
+    };
+    match v {
+        Value::Table(t) => t.sequence_values::<Value>().map(|v| one(v?)).collect(),
+        v => Ok(vec![one(v)?]),
     }
 }
 
@@ -280,6 +320,12 @@ fn parse_rule(lua: &Lua, name: String, spec: Table) -> mlua::Result<Rule> {
         arch: Vec::new(),
         pci: Vec::new(),
         modalias: Vec::new(),
+        vendor: Vec::new(),
+        product: Vec::new(),
+        cpu: Vec::new(),
+        cpu_model: Vec::new(),
+        battery: None,
+        compatible: Vec::new(),
         when: None,
         packages: Vec::new(),
         services: Vec::new(),
@@ -302,6 +348,15 @@ fn parse_rule(lua: &Lua, name: String, spec: Table) -> mlua::Result<Rule> {
             "arch" => rule.arch = strings(lua, &k, v)?,
             "pci" => rule.pci = strings(lua, &k, v)?,
             "modalias" => rule.modalias = strings(lua, &k, v)?,
+            "vendor" => rule.vendor = strings(lua, &k, v)?,
+            "product" => rule.product = strings(lua, &k, v)?,
+            "cpu" => rule.cpu = strings(lua, &k, v)?,
+            "cpu_model" => rule.cpu_model = models(lua, v)?,
+            "battery" => match v {
+                Value::Boolean(b) => rule.battery = Some(b),
+                _ => return Err(err_at(lua, "'battery' must be true or false")),
+            },
+            "compatible" => rule.compatible = strings(lua, &k, v)?,
             "packages" => rule.packages = strings(lua, &k, v)?,
             "services" => rule.services = strings(lua, &k, v)?,
             "files" => rule.files = file_specs(lua, v)?,
@@ -325,6 +380,13 @@ fn parse_rule(lua: &Lua, name: String, spec: Table) -> mlua::Result<Rule> {
     };
     for spec in &rule.pci {
         hw::pci_spec_matches(spec, &probe).map_err(|e| err_at(lua, e))?;
+    }
+    // Model numbers mean nothing without the vendor they belong to.
+    if !rule.cpu_model.is_empty() && rule.cpu.is_empty() {
+        return Err(err_at(
+            lua,
+            format!("rule '{}': 'cpu_model' needs 'cpu'", rule.name),
+        ));
     }
     if rule.packages.is_empty() && rule.services.is_empty() && rule.files.is_empty() {
         return Err(err_at(
@@ -613,6 +675,42 @@ impl Engine {
         }
         if !rule.arch.is_empty() && !rule.arch.iter().any(|a| hw::glob_match(a, hw.arch())) {
             return Verdict::Skip("arch".into());
+        }
+        let any_glob = |pats: &[String], value: Option<&str>| {
+            value.is_some_and(|v| pats.iter().any(|p| hw::glob_match(p, v)))
+        };
+        let cpu = hw.cpu();
+        if !rule.cpu.is_empty() && !any_glob(&rule.cpu, cpu.vendor) {
+            return Verdict::Skip("cpu".into());
+        }
+        if !rule.cpu_model.is_empty()
+            && !cpu.model.is_some_and(|m| {
+                rule.cpu_model
+                    .iter()
+                    .any(|(lo, hi)| (*lo..=*hi).contains(&m))
+            })
+        {
+            return Verdict::Skip("cpu_model".into());
+        }
+        if rule.battery.is_some_and(|b| b != hw.battery()) {
+            return Verdict::Skip("battery".into());
+        }
+        if !rule.vendor.is_empty() && !any_glob(&rule.vendor, hw.dmi("sys_vendor").as_deref()) {
+            return Verdict::Skip("vendor".into());
+        }
+        if !rule.product.is_empty()
+            && !any_glob(&rule.product, hw.dmi("product_name").as_deref())
+            && !any_glob(&rule.product, hw.dmi("product_family").as_deref())
+        {
+            return Verdict::Skip("product".into());
+        }
+        if !rule.compatible.is_empty()
+            && !hw
+                .compatible()
+                .iter()
+                .any(|c| any_glob(&rule.compatible, Some(c)))
+        {
+            return Verdict::Skip("compatible".into());
         }
         // Device triggers: in udev mode only the event's device counts.
         let event: Vec<String> = hw.event.iter().cloned().collect();

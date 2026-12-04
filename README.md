@@ -39,16 +39,17 @@ rule "nvidia-gsp" {
 }
 
 rule "thermald" {
-  when = function(hw)
-    return hw.cpu.vendor == "intel" and (hw.cpu.model or 0) >= 42 and hw.battery()
-      and not hw.exists("/sys/devices/platform/thinkpad_acpi/dytc_lapmode")
-  end,
+  cpu = "intel",
+  cpu_model = "42-255",                      -- a number, "lo-hi", or a list
+  battery = true,
+  when = function(hw) return not hw.exists("/sys/devices/platform/thinkpad_acpi/dytc_lapmode") end,
   packages = { "thermald" },
   services = { "thermald.service" },
 }
 
 rule "framework16-qmk" {
-  when = function(hw) return hw.glob(hw.dmi("product_name"), "*Laptop 16*") end,
+  vendor = "Framework*",
+  product = "*Laptop 16*",
   packages = { "qmk-hid" },
   files = {
     -- source is relative to $OMARCHY_PATH; use content = "..." for inline text
@@ -58,8 +59,24 @@ rule "framework16-qmk" {
 }
 ```
 
-A rule matches when `arch` matches, then any `pci`/`modalias` trigger matches,
-then `when(hw)` returns `true`. Rules with a `pci` or `modalias` trigger are
+A rule matches when every match key it sets matches, and then `when(hw)`, if
+present, returns `true`. Within a key a list means "any of these"; across keys
+all must hold. Globs use `*`, `?` and `[...]`.
+
+| Key | Matches |
+|---|---|
+| `arch` | `x86_64`, `aarch64`, … (glob) |
+| `pci` | a PCI device: `vvvv:dddd`, `vvvv:*` or `vvvv:lo-hi`, plus optional `/class` prefix |
+| `modalias` | a device modalias (glob) |
+| `cpu` | x86 CPU vendor: `intel`, `amd`, … (glob) |
+| `cpu_model` | x86 CPU model number or `"lo-hi"` range; needs `cpu` |
+| `battery` | `true`: a system battery is present; `false`: none is |
+| `vendor` | DMI `sys_vendor` (glob) |
+| `product` | DMI `product_name` or `product_family` (glob) |
+| `compatible` | a devicetree `compatible` entry (glob) |
+
+`when` is for what the keys cannot say: negation, `hw.exists`, `hw.installed`
+and `hw.matched` chains. Rules with a `pci` or `modalias` trigger are
 device rules, and they are the only ones udev mode looks at. Unknown keys,
 duplicate names and a `when` that returns something other than a boolean are
 errors.

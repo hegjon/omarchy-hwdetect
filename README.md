@@ -178,3 +178,7 @@ with stub `pacman` and `systemctl`, so it needs no root and touches nothing.
 The package recipe lives in
 [omarchy-pkgs](https://github.com/omacom/omarchy-pkgs), whose sync-upstream
 job picks up each GitHub release and updates the version and checksum.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

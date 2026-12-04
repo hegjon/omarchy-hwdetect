@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-BIN=$PWD/omarchy-hwdetect
+BIN=${BIN:-$PWD/target/release/omarchy-hwdetect}
 RULES=$PWD/rules.d
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -61,6 +61,7 @@ battery BAT0 Battery 1
 out=$(hw --dry-run)
 expect intel "$out" "would install: intel-media-driver libvpl vpl-gpu-rt vulkan-intel thermald intel-lpmd sof-firmware"
 expect intel "$out" "would enable: thermald.service intel_lpmd.service"
+expect intel "$out" "would create: /etc/systemd/system/intel_lpmd.service.d/10-omarchy-mtl.conf"
 reject intel "$out" libva-intel-driver
 
 # ThinkPad with DYTC: no thermald
@@ -158,31 +159,89 @@ pci 8086 7d55 030000
 cpu 0 6 170
 battery BAT0 Battery 1
 STUBS=$WORK/stubs; mkdir -p "$STUBS"
-for c in pacman systemctl sudo; do
-  printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n[ %s = sudo ] && exec "$@"\nexit 0\n' "$c" "$WORK" "$c" >"$STUBS/$c"
+for c in pacman systemctl udevadm sudo pkexec; do
+  printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\ncase %s in sudo|pkexec) exec "$@";; esac\nexit 0\n' "$c" "$WORK" "$c" >"$STUBS/$c"
   chmod +x "$STUBS/$c"
 done
 PATH=$STUBS:$PATH hw >/dev/null
 calls=$(cat "$WORK/calls")
 expect real "$calls" "pacman --sysroot $ROOT -S --noconfirm --needed -- intel-media-driver"
 expect real "$calls" "systemctl --root=$ROOT enable -- thermald.service intel_lpmd.service"
+reject real "$calls" "daemon-reload" # not on a --root target
+dropin=$ROOT/etc/systemd/system/intel_lpmd.service.d/10-omarchy-mtl.conf
+expect real "$(cat "$dropin" 2>&1)" "omarchy-mtl.xml"
+expect real "$(stat -c %a "$dropin" 2>&1)" 644
+expect real "$(cat "$ROOT/var/lib/omarchy-hwdetect/files" 2>&1)" /etc/systemd/system/intel_lpmd.service.d/10-omarchy-mtl.conf
 rm -f "$WORK/calls"
 PATH=$STUBS:$PATH hw --dry-run >/dev/null
 [[ ! -e $WORK/calls ]] && ok || bad "dry-run ran: $(cat "$WORK/calls")"
 
-# --- Rule loading: /etc masks /usr/share, bad rules are rejected
+# Our own file drifted: update it, -v shows the diff
+echo stale >"$dropin"
+out=$(hw -nv)
+expect owned-update "$out" "would update: /etc/systemd/system/intel_lpmd.service.d/10-omarchy-mtl.conf"
+expect owned-update "$out" "  -stale"
+# A file we did not write is left alone
+rm "$ROOT/var/lib/omarchy-hwdetect/files"
+out=$(hw -n)
+expect foreign "$out" "leaving /etc/systemd/system/intel_lpmd.service.d/10-omarchy-mtl.conf alone"
+reject foreign "$out" "would update"
+# A symlink must not redirect a write out of the root
+rm -rf "$ROOT/etc/systemd/system/intel_lpmd.service.d"
+ln -s /tmp "$ROOT/etc/systemd/system/intel_lpmd.service.d"
+if out=$(hw -n); then bad "symlinked dir accepted"; else expect symlink "$out" symlink; fi
+rm "$ROOT/etc/systemd/system/intel_lpmd.service.d"
+
+# --- Framework 16: package plus a udev rule copied from $OMARCHY_PATH
+new_sys fw16; new_root fw16
+dmi sys_vendor "Framework"
+dmi product_name "Laptop 16 (AMD Ryzen 7040 Series)"
+mkdir -p "$ROOT/usr/share/omarchy/default/udev"
+echo 'SUBSYSTEM=="hidraw", TAG+="uaccess"' >"$ROOT/usr/share/omarchy/default/udev/framework16-qmk-hid.rules"
+out=$(OMARCHY_PATH=/usr/share/omarchy hw -n)
+expect fw16 "$out" "would create: /etc/udev/rules.d/50-framework16-qmk-hid.rules"
+expect fw16 "$out" "would install: qmk-hid"
+
+# --- Rule loading: /etc overrides and masks /usr/lib, bad rules are rejected
 mkdir -p "$WORK/etc.d" "$WORK/usr.d"
-cp "$RULES"/*.rules "$WORK/usr.d/"
-ln -s /dev/null "$WORK/etc.d/20-intel.rules"
+cp "$RULES"/*.hw.lua "$WORK/usr.d/"
+ln -s /dev/null "$WORK/etc.d/20-intel.hw.lua"
+echo '-- not a rule file' >"$WORK/etc.d/20-intel.rules"
 new_sys mask; new_root mask
 cpu 0 6 170
 battery BAT0 Battery 1
-out=$("$BIN" --rules "$WORK/etc.d" --rules "$WORK/usr.d" --sysfs "$SYS" --root "$ROOT" --dry-run 2>&1)
+mixed() { "$BIN" --rules "$WORK/etc.d" --rules "$WORK/usr.d" --sysfs "$SYS" --root "$ROOT" "$@" 2>&1; }
+out=$(mixed --dry-run)
 reject mask "$out" thermald
-printf '[x]\nbogus = 1\npackages = a\n' >"$WORK/etc.d/99-bad.rules"
-if "$BIN" --rules "$WORK/etc.d" --sysfs "$SYS" --root "$ROOT" -n >/dev/null 2>&1; then bad "unknown key accepted"; else ok; fi
-printf '[x]\n!rule = later\npackages = a\n[later]\npci = 1:*\npackages = b\n' >"$WORK/etc.d/99-bad.rules"
-if "$BIN" --rules "$WORK/etc.d" --sysfs "$SYS" --root "$ROOT" -n >/dev/null 2>&1; then bad "forward rule ref accepted"; else ok; fi
+out=$(mixed --cat)
+expect cat "$out" "# $WORK/etc.d/20-intel.hw.lua (masked)"
+expect cat "$out" "# overrides $WORK/usr.d/20-intel.hw.lua"
+expect cat "$out" 'rule "nvidia-gsp"'
+rm "$WORK/etc.d/20-intel.hw.lua"
+printf 'rule "thermald" { packages = { "my-thermald" } }\n' >"$WORK/etc.d/20-intel.hw.lua"
+out=$(mixed --dry-run)
+expect override "$out" "would install: my-thermald"
+reject override "$out" intel-lpmd
+rm "$WORK/etc.d/20-intel.hw.lua"
+
+pci 14e4 43a0 028000
+badrule() { # name, lua: a broken file must fail the run but not block other rules
+  printf '%s\n' "$2" >"$WORK/etc.d/99-bad.hw.lua"
+  if out=$(mixed -n); then bad "$1 accepted"; else
+    expect "$1" "$out" "99-bad.hw.lua"
+    expect "$1-others-run" "$out" broadcom-wl-dkms
+  fi
+}
+badrule unknown-key 'rule "x" { bogus = 1, packages = { "a" } }'
+badrule forward-ref 'rule "x" { when = function(hw) return hw.matched("later") end, packages = { "a" } }
+rule "later" { pci = { "1:*" }, packages = { "b" } }'
+badrule syntax 'rule "x" {'
+badrule sandbox 'io.open("/etc/passwd")'
+badrule duplicate 'rule "broadcom-wl" { packages = { "a" } }'
+badrule not-boolean 'rule "x" { when = function(hw) return 1 end, packages = { "a" } }'
+badrule outside-etc 'rule "x" { files = { { path = "/usr/bin/evil", content = "" } } }'
+badrule dotdot 'rule "x" { files = { { path = "/etc/udev/rules.d/../../shadow", content = "" } } }'
+rm "$WORK/etc.d/99-bad.hw.lua"
 
 out=$("$BIN" --rules "$RULES" --list-packages)
 expect list "$out" nvidia-580xx-dkms

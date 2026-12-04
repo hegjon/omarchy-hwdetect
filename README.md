@@ -71,9 +71,19 @@ all must hold. Globs use `*`, `?` and `[...]`.
 | `cpu` | x86 CPU vendor: `intel`, `amd`, … (glob) |
 | `cpu_model` | x86 CPU model number or `"lo-hi"` range; needs `cpu` |
 | `battery` | `true`: a system battery is present; `false`: none is |
+| `chassis` | a systemd chassis name, or a raw SMBIOS enclosure type number |
 | `vendor` | DMI `sys_vendor` (glob) |
 | `product` | DMI `product_name` or `product_family` (glob) |
 | `compatible` | a devicetree `compatible` entry (glob) |
+
+`chassis` names are systemd's: `desktop`, `laptop`, `convertible`, `server`,
+`tablet`, `handset`, `watch`, `embedded`, `vm` and `container`. As in
+`hostnamectl chassis`, `CHASSIS=` in the target's `/etc/machine-info` wins,
+then a VM is `vm`, then the DMI enclosure type, the ACPI PM profile and the
+devicetree `chassis-type` decide. A number such as `10` or `0x0A` matches
+`/sys/class/dmi/id/chassis_type` as-is (see `dmidecode -t chassis`), for when
+the names are too coarse; it ignores the overrides and the VM check. Unknown
+names and numbers outside 1-127 are errors.
 
 `when` is for what the keys cannot say: negation, `hw.exists`, `hw.installed`
 and `hw.matched` chains. Rules with a `pci` or `modalias` trigger are
@@ -92,6 +102,7 @@ The `hw` table offers:
 | `hw.dmi(field)` | `/sys/class/dmi/id/<field>`, or nil |
 | `hw.compatible(glob, …)` | a devicetree `compatible` entry matches (aarch64) |
 | `hw.battery()` | a present system battery (`scope=Device` peripherals ignored) |
+| `hw.chassis()` | the systemd chassis name, or nil |
 | `hw.exists(path)`, `hw.read(path)` | on the target (`/sys` and `/proc` from the host); `exists` takes globs |
 | `hw.installed(pkg, …)` | installed on the target, `provides` included |
 | `hw.matched(name)` | result of an earlier rule; gives first-match chains |

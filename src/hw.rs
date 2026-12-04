@@ -234,6 +234,74 @@ pub fn parse_cpu_modalias(s: &str) -> Cpu {
     }
 }
 
+/// The chassis names of systemd (hostnamectl chassis, machine-info CHASSIS).
+pub const CHASSIS: [&str; 10] = [
+    "desktop",
+    "laptop",
+    "convertible",
+    "server",
+    "tablet",
+    "handset",
+    "watch",
+    "embedded",
+    "vm",
+    "container",
+];
+
+/// SMBIOS system enclosure type to chassis, as systemd-hostnamed maps it.
+pub fn chassis_by_dmi(t: u32) -> Option<&'static str> {
+    Some(match t {
+        0x03 | 0x04 | 0x06 | 0x07 | 0x0D | 0x23 | 0x24 => "desktop",
+        0x08 | 0x09 | 0x0A | 0x0E => "laptop",
+        0x0B => "handset",
+        0x11 | 0x1C | 0x1D => "server",
+        0x1E => "tablet",
+        0x1F | 0x20 => "convertible",
+        0x21 | 0x22 => "embedded",
+        _ => return None,
+    })
+}
+
+/// ACPI FADT preferred PM profile to chassis; only the obvious ones.
+pub fn chassis_by_acpi(p: u32) -> Option<&'static str> {
+    Some(match p {
+        1 | 3 | 6 => "desktop",
+        2 => "laptop",
+        4 | 5 | 7 => "server",
+        8 => "tablet",
+        _ => return None,
+    })
+}
+
+/// DMI vendor prefixes of hypervisors, from systemd's detect_vm_dmi_vendor().
+const VM_VENDORS: [&str; 18] = [
+    "KVM",
+    "OpenStack",
+    "KubeVirt",
+    "Alibaba Cloud ECS",
+    "Amazon EC2",
+    "QEMU",
+    "VMware",
+    "VMW",
+    "innotek GmbH",
+    "VirtualBox",
+    "Oracle Corporation",
+    "Xen",
+    "Bochs",
+    "Parallels",
+    "BHYVE",
+    "Hyper-V",
+    "Apple Virtualization",
+    "Google Compute Engine",
+];
+
+/// The x86 CPU modalias lists X86_FEATURE_HYPERVISOR (4*32+31) as 009F.
+pub fn cpu_hypervisor(modalias: &str) -> bool {
+    modalias
+        .split_once(":feature:")
+        .is_some_and(|(_, f)| f.split(',').any(|x| x == "009F"))
+}
+
 /// Lazily gathered facts about the machine (or the fake sysfs in tests).
 pub struct Hardware {
     paths: Paths,
@@ -244,6 +312,7 @@ pub struct Hardware {
     cpu: OnceCell<Cpu>,
     battery: OnceCell<bool>,
     compatible: OnceCell<Vec<String>>,
+    chassis: OnceCell<Option<&'static str>>,
 }
 
 impl Hardware {
@@ -256,6 +325,7 @@ impl Hardware {
             cpu: OnceCell::new(),
             battery: OnceCell::new(),
             compatible: OnceCell::new(),
+            chassis: OnceCell::new(),
         }
     }
 
@@ -336,6 +406,59 @@ impl Hardware {
         })
     }
 
+    /// The raw SMBIOS system enclosure type (lock bit masked off by the kernel).
+    pub fn chassis_type(&self) -> Option<u32> {
+        self.dmi("chassis_type")?.parse().ok()
+    }
+
+    /// Running in a VM: a hypervisor DMI vendor, the x86 CPUID hypervisor bit,
+    /// or a devicetree /hypervisor node.
+    pub fn virtual_machine(&self) -> bool {
+        // product_name first so KVM wins over QEMU; product_version has Hyper-V.
+        let dmi = [
+            "product_name",
+            "sys_vendor",
+            "board_vendor",
+            "bios_vendor",
+            "product_version",
+        ];
+        dmi.iter()
+            .filter_map(|f| self.dmi(f))
+            .any(|s| VM_VENDORS.iter().any(|v| s.starts_with(v)))
+            || read_trimmed(&self.sys("/sys/devices/system/cpu/modalias"))
+                .is_some_and(|s| cpu_hypervisor(&s))
+            || self
+                .sys("/sys/firmware/devicetree/base/hypervisor")
+                .exists()
+    }
+
+    /// The chassis as systemd-hostnamed names it: CHASSIS= in the target's
+    /// /etc/machine-info, else vm, then DMI, ACPI and devicetree. Containers
+    /// are not detected; only machine-info can say "container".
+    pub fn chassis(&self) -> Option<&'static str> {
+        *self.chassis.get_or_init(|| {
+            let valid = |s: &str| CHASSIS.iter().copied().find(|c| *c == s);
+            let machine_info = fs::read_to_string(self.paths.root("/etc/machine-info"))
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .filter_map(|l| l.trim().strip_prefix("CHASSIS="))
+                        .next_back()
+                        .and_then(|v| valid(v.trim().trim_matches(['"', '\''])))
+                });
+            let num = |p: &str| read_trimmed(&self.sys(p))?.parse::<u32>().ok();
+            machine_info
+                .or_else(|| self.virtual_machine().then_some("vm"))
+                .or_else(|| self.chassis_type().and_then(chassis_by_dmi))
+                .or_else(|| num("/sys/firmware/acpi/pm_profile").and_then(chassis_by_acpi))
+                .or_else(|| {
+                    let b =
+                        fs::read(self.sys("/sys/firmware/devicetree/base/chassis-type")).ok()?;
+                    valid(String::from_utf8_lossy(&b).trim_end_matches('\0'))
+                })
+        })
+    }
+
     pub fn arch(&self) -> &'static str {
         std::env::consts::ARCH
     }
@@ -407,6 +530,22 @@ mod tests {
         assert!(pci_spec_matches("10de", &id).is_err());
         assert!(pci_spec_matches("10de:*/3", &id).is_err());
         assert!(parse_pci_alias("usb:v046Dp1234").is_none());
+    }
+
+    #[test]
+    fn chassis_maps() {
+        assert_eq!(chassis_by_dmi(10), Some("laptop"));
+        assert_eq!(chassis_by_dmi(0x20), Some("convertible"));
+        assert_eq!(chassis_by_dmi(0x11), Some("server"));
+        assert_eq!(chassis_by_dmi(2), None);
+        assert_eq!(chassis_by_acpi(2), Some("laptop"));
+        assert_eq!(chassis_by_acpi(0), None);
+        assert!(cpu_hypervisor(
+            "cpu:type:x86,ven0000fam0006mod00AA:feature:,0000,009F,00C0"
+        ));
+        assert!(!cpu_hypervisor(
+            "cpu:type:x86,ven0000fam0006mod00AA:feature:,0000,009E"
+        ));
     }
 
     #[test]

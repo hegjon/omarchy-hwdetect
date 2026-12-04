@@ -107,6 +107,13 @@ pub struct FileSpec {
     pub content: Content,
 }
 
+/// A `chassis` entry: a systemd chassis name, or a raw SMBIOS enclosure type.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Chassis {
+    Name(&'static str),
+    Type(u32),
+}
+
 pub struct Rule {
     pub name: String,
     pub description: Option<String>,
@@ -123,6 +130,7 @@ pub struct Rule {
     /// Inclusive CPU model ranges.
     pub cpu_model: Vec<(u32, u32)>,
     pub battery: Option<bool>,
+    pub chassis: Vec<Chassis>,
     /// Devicetree compatible globs.
     pub compatible: Vec<String>,
     pub when: Option<Function>,
@@ -232,6 +240,45 @@ fn models(lua: &Lua, v: Value) -> mlua::Result<Vec<(u32, u32)>> {
     }
 }
 
+fn chassis(lua: &Lua, v: Value) -> mlua::Result<Vec<Chassis>> {
+    let one = |v: Value| -> mlua::Result<Chassis> {
+        match v {
+            Value::String(s) => {
+                let s = s.to_str()?.to_string();
+                hw::CHASSIS
+                    .iter()
+                    .find(|c| **c == s)
+                    .map(|c| Chassis::Name(c))
+                    .ok_or_else(|| {
+                        err_at(
+                            lua,
+                            format!(
+                                "unknown chassis '{s}': use one of {}, or an SMBIOS type number",
+                                hw::CHASSIS.join(", ")
+                            ),
+                        )
+                    })
+            }
+            Value::Integer(n) if (1..=127).contains(&n) => Ok(Chassis::Type(n as u32)),
+            Value::Integer(n) => Err(err_at(
+                lua,
+                format!("chassis type {n} is outside the SMBIOS range 1-127"),
+            )),
+            other => Err(err_at(
+                lua,
+                format!(
+                    "'chassis' entries must be names or integers, not {}",
+                    other.type_name()
+                ),
+            )),
+        }
+    };
+    match v {
+        Value::Table(t) => t.sequence_values::<Value>().map(|v| one(v?)).collect(),
+        v => Ok(vec![one(v)?]),
+    }
+}
+
 fn valid_target(path: &str) -> bool {
     path.starts_with('/')
         && !path.ends_with('/')
@@ -325,6 +372,7 @@ fn parse_rule(lua: &Lua, name: String, spec: Table) -> mlua::Result<Rule> {
         cpu: Vec::new(),
         cpu_model: Vec::new(),
         battery: None,
+        chassis: Vec::new(),
         compatible: Vec::new(),
         when: None,
         packages: Vec::new(),
@@ -356,6 +404,7 @@ fn parse_rule(lua: &Lua, name: String, spec: Table) -> mlua::Result<Rule> {
                 Value::Boolean(b) => rule.battery = Some(b),
                 _ => return Err(err_at(lua, "'battery' must be true or false")),
             },
+            "chassis" => rule.chassis = chassis(lua, v)?,
             "compatible" => rule.compatible = strings(lua, &k, v)?,
             "packages" => rule.packages = strings(lua, &k, v)?,
             "services" => rule.services = strings(lua, &k, v)?,
@@ -605,6 +654,11 @@ impl Engine {
         )?;
         let h = hw.clone();
         t.set(
+            "chassis",
+            lua.create_function(move |_, ()| Ok(h.chassis()))?,
+        )?;
+        let h = hw.clone();
+        t.set(
             "compatible",
             lua.create_function(move |_, pats: Variadic<String>| {
                 Ok(pats
@@ -694,6 +748,14 @@ impl Engine {
         }
         if rule.battery.is_some_and(|b| b != hw.battery()) {
             return Verdict::Skip("battery".into());
+        }
+        if !rule.chassis.is_empty()
+            && !rule.chassis.iter().any(|c| match c {
+                Chassis::Name(n) => hw.chassis() == Some(*n),
+                Chassis::Type(t) => hw.chassis_type() == Some(*t),
+            })
+        {
+            return Verdict::Skip("chassis".into());
         }
         if !rule.vendor.is_empty() && !any_glob(&rule.vendor, hw.dmi("sys_vendor").as_deref()) {
             return Verdict::Skip("vendor".into());

@@ -202,6 +202,72 @@ out=$(OMARCHY_PATH=/usr/share/omarchy hw -n)
 expect fw16 "$out" "would create: /etc/udev/rules.d/50-framework16-qmk-hid.rules"
 expect fw16 "$out" "would install: qmk-hid"
 
+# --- Chassis: systemd names from machine-info, VM, DMI, ACPI, devicetree; raw types
+mkdir -p "$WORK/chassis.d"
+cat >"$WORK/chassis.d/50-chassis.hw.lua" <<'EOF'
+for _, n in ipairs({ "desktop", "laptop", "convertible", "server", "tablet",
+                     "handset", "watch", "embedded", "vm", "container" }) do
+  rule("is-" .. n) { chassis = n, packages = { "is-" .. n } }
+end
+rule "type-hex" { chassis = 0x0A, packages = { "type-hex" } }
+rule "type-dec" { chassis = { 9, 31 }, packages = { "type-dec" } }
+rule "portable" { chassis = { "laptop", "convertible", "tablet" }, packages = { "portable" } }
+rule "lua" { when = function(hw) return hw.chassis() == "laptop" end, packages = { "lua-laptop" } }
+EOF
+ch() { "$BIN" --rules "$WORK/chassis.d" --sysfs "$SYS" --root "$ROOT" -n 2>&1; }
+chassis_is() { # name, expected chassis package, output
+  expect "$1" "$3" "$2"
+  local n
+  for n in desktop laptop convertible server tablet handset watch embedded vm container; do
+    [[ is-$n == "$2" ]] || reject "$1" "$3" "is-$n"
+  done
+}
+new_sys ch-laptop; new_root ch-laptop
+dmi chassis_type 10
+out=$(ch)
+chassis_is ch-laptop is-laptop "$out"
+expect ch-hex "$out" type-hex
+reject ch-dec "$out" type-dec
+expect ch-list "$out" portable
+expect ch-lua "$out" lua-laptop
+new_sys ch-detachable; new_root ch-detachable
+dmi chassis_type 32
+out=$(ch)
+chassis_is ch-detachable is-convertible "$out"
+expect ch-detachable "$out" portable
+reject ch-detachable "$out" type-
+# Desktop boards that claim "Main Server Chassis"; machine-info overrides it
+new_sys ch-server; new_root ch-server
+dmi chassis_type 17
+chassis_is ch-server is-server "$(ch)"
+mkdir -p "$ROOT/etc"
+printf 'PRETTY_HOSTNAME=x\nCHASSIS="desktop"\n' >"$ROOT/etc/machine-info"
+chassis_is ch-machine-info is-desktop "$(ch)"
+# VMs: by DMI vendor or the CPUID hypervisor bit, before the DMI type
+new_sys ch-qemu; new_root ch-qemu
+dmi sys_vendor QEMU
+dmi chassis_type 1
+chassis_is ch-qemu is-vm "$(ch)"
+new_sys ch-cpuid; new_root ch-cpuid
+dmi chassis_type 9
+printf 'cpu:type:x86,ven0000fam0006mod00AA:feature:,0000,009F\n' >"$SYS/devices/system/cpu/modalias"
+out=$(ch)
+chassis_is ch-cpuid is-vm "$out"
+expect ch-cpuid-type "$out" type-dec
+# No DMI: ACPI PM profile, then devicetree
+new_sys ch-acpi; new_root ch-acpi
+mkdir -p "$SYS/firmware/acpi"
+echo 8 >"$SYS/firmware/acpi/pm_profile"
+chassis_is ch-acpi is-tablet "$(ch)"
+new_sys ch-dt; new_root ch-dt
+mkdir -p "$SYS/firmware/devicetree/base"
+printf 'handset\0' >"$SYS/firmware/devicetree/base/chassis-type"
+chassis_is ch-dt is-handset "$(ch)"
+new_sys ch-none; new_root ch-none
+out=$(ch)
+reject ch-none "$out" "is-"
+reject ch-none "$out" portable
+
 # --- Rule loading: /etc overrides and masks /usr/lib, bad rules are rejected
 mkdir -p "$WORK/etc.d" "$WORK/usr.d"
 cp "$RULES"/*.hw.lua "$WORK/usr.d/"
@@ -241,6 +307,9 @@ badrule duplicate 'rule "broadcom-wl" { packages = { "a" } }'
 badrule model-no-cpu 'rule "x" { cpu_model = 170, packages = { "a" } }'
 badrule bad-model 'rule "x" { cpu = "intel", cpu_model = "9-1", packages = { "a" } }'
 badrule bad-battery 'rule "x" { battery = "yes", packages = { "a" } }'
+badrule bad-chassis 'rule "x" { chassis = "notebook", packages = { "a" } }'
+badrule chassis-range 'rule "x" { chassis = 0x80, packages = { "a" } }'
+badrule chassis-float 'rule "x" { chassis = 9.5, packages = { "a" } }'
 badrule not-boolean 'rule "x" { when = function(hw) return 1 end, packages = { "a" } }'
 badrule outside-etc 'rule "x" { files = { { path = "/usr/bin/evil", content = "" } } }'
 badrule dotdot 'rule "x" { files = { { path = "/etc/udev/rules.d/../../shadow", content = "" } } }'

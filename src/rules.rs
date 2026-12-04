@@ -678,7 +678,10 @@ mod tests {
             Rc::new(Hardware::new(paths.clone(), None)),
             Rc::new(Packages::new(paths)),
         )?;
-        let r = e.load(&discover(std::slice::from_ref(&dir)), std::slice::from_ref(&dir));
+        let r = e.load(
+            &discover(std::slice::from_ref(&dir)),
+            std::slice::from_ref(&dir),
+        );
         fs::remove_dir_all(&dir).unwrap();
         r.map(|_| e)
     }

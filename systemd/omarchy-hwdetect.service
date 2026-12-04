@@ -1,0 +1,11 @@
+[Unit]
+Description=Install packages for newly detected hardware
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/etc/omarchy/hwdetect/disabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omarchy-hwdetect
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,11 @@
+# Ask omarchy-hwdetect whether a newly added device needs packages. The check
+# only reads $MODALIAS and the pacman database (no network, no spawning), so it
+# is safe inside udev. The install itself runs in omarchy-hwdetect.service.
+ACTION!="add", GOTO="omarchy_hwdetect_end"
+ENV{MODALIAS}=="", GOTO="omarchy_hwdetect_end"
+SUBSYSTEM!="pci|usb|platform|hid|sdio|i2c|spi", GOTO="omarchy_hwdetect_end"
+
+IMPORT{program}="/usr/bin/omarchy-hwdetect --udev"
+ENV{OMARCHY_HWDETECT_PENDING}=="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omarchy-hwdetect.service"
+
+LABEL="omarchy_hwdetect_end"
